@@ -1,9 +1,12 @@
 import uuid
+import json
 from typing import Optional
 from fastapi import APIRouter, Depends, HTTPException, Query
 from sqlalchemy.ext.asyncio import AsyncSession
+import redis.asyncio as redis
 
 from api.db import get_db
+from api.redis_client import get_redis
 from api.schemas.task import TaskCreate, TaskResponse, TaskListResponse
 from api.services import task_service
 
@@ -14,15 +17,35 @@ router = APIRouter(prefix="/tasks", tags=["tasks"])
 @router.post("/", response_model=TaskResponse, status_code=201)
 async def create_task(
     task_data: TaskCreate,
-    db: AsyncSession = Depends(get_db)  # FastAPI injects the DB session here
+    db: AsyncSession = Depends(get_db),  # Database session
+    r: redis.Redis = Depends(get_redis)   # Redis client for queueing
 ):
     """
-    Create a new task.
-
-    In Phase 2, this will also enqueue the task to Redis.
-    For now it just saves to Postgres and returns the task with status=CREATED.
+    Create a new task AND enqueue it to Redis.
+    
+    Flow:
+    1. Save task to Postgres (status=CREATED)
+    2. Enqueue task ID to Redis queue
+    3. Worker picks it up from queue
+    4. Worker processes it (phase 3: runs agent)
+    5. Worker updates status (QUEUED → RUNNING → COMPLETED)
     """
+    # Step 1: Create task in database
     task = await task_service.create_task(db, task_data)
+    
+    # Step 2: Enqueue to Redis queue
+    # The queue is a Redis list called "agentops:task:queue"
+    # We push the task ID (UUID) to the queue
+    try:
+        await r.lpush("agentops:task:queue", str(task.id))
+        # Update status to QUEUED (it's now waiting in the queue)
+        await task_service.update_task_status(db, task.id, "QUEUED")
+    except Exception as e:
+        # If Redis fails, log it but don't crash the API
+        # In production, you'd want to alert
+        print(f"Warning: Failed to enqueue task {task.id}: {e}")
+        # Keep the task status as CREATED so it can be retried manually
+    
     return task
 
 

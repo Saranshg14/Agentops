@@ -7,9 +7,12 @@ services:
       - "8000:8000"
     environment:
       - DATABASE_URL=postgresql+asyncpg://postgres:postgres@db:5432/agentops
+      - REDIS_URL=redis://redis:6379/0
     depends_on:
       db:
-        condition: service_healthy   # waits for postgres to be ready before starting
+        condition: service_healthy   # waits for postgres to be ready
+      redis:
+        condition: service_started   # waits for redis
     volumes:
       - .:/app                       # hot reload: code changes reflect without rebuild
 
@@ -20,7 +23,7 @@ services:
       POSTGRES_PASSWORD: postgres
       POSTGRES_DB: agentops
     ports:
-      - "5432:5432"                  # exposes postgres so you can inspect with TablePlus / DBeaver
+      - "5432:5432"                  # inspect with TablePlus / DBeaver
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U postgres"]
       interval: 5s
@@ -29,5 +32,33 @@ services:
     volumes:
       - postgres_data:/var/lib/postgresql/data  # data persists across restarts
 
+  redis:
+    image: redis:7-alpine
+    ports:
+      - "6379:6379"                  # exposes Redis for debugging
+    healthcheck:
+      test: ["CMD", "redis-cli", "ping"]
+      interval: 5s
+      timeout: 5s
+      retries: 5
+    volumes:
+      - redis_data:/data              # Redis data persists (optional)
+
+  worker:
+    build: .
+    environment:
+      - DATABASE_URL=postgresql+asyncpg://postgres:postgres@db:5432/agentops
+      - REDIS_URL=redis://redis:6379/0
+    depends_on:
+      db:
+        condition: service_healthy
+      redis:
+        condition: service_started
+    volumes:
+      - .:/app
+    # This runs the worker script (we'll create it next)
+    command: python -m workers.main
+
 volumes:
   postgres_data:
+  redis_data:

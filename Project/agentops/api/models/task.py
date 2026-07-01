@@ -28,6 +28,15 @@ class Task(Base):
     # Human-readable error — populated when status = FAILED
     error_message = Column(Text, nullable=True)
 
+    # Max retries before marking as FAILED_FINAL
+    # Incremented each time the worker retries this task
+    retry_count = Column(Integer, default=0, nullable=False)
+    max_retries = Column(Integer, default=3, nullable=False)
+
+    # Idempotency key — ensures the same task never runs twice
+    # Even if the worker crashes and retries, this UUID prevents duplication
+    idempotency_key = Column(String(100), unique=True, nullable=True, index=True)
+
     # Timestamps — server_default means Postgres sets these, not Python
     created_at = Column(DateTime(timezone=True), server_default=func.now(), nullable=False)
     updated_at = Column(
